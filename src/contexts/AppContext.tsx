@@ -10,7 +10,7 @@ export type SelectedNode = {
 export type NavigationDirection = "next" | "prev";
 
 type AppContextType = {
-  containerRef: RefObject<HTMLDivElement>;
+  containerRef: RefObject<HTMLDivElement | null>;
   isFullScreen: boolean;
   toggleFullScreen: () => void;
 
