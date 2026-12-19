@@ -1,5 +1,11 @@
 # json-schema-studio
 
+## 0.10.1
+
+### Patch Changes
+
+- 2ee8ca5: Fix documentation link anchor in navigation bar
+
 ## 0.10.0
 
 ### Minor Changes
