@@ -10,6 +10,7 @@ import { AppContext } from "../contexts/AppContext";
 import type { CompiledSchema } from "@hyperjump/json-schema/experimental";
 import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
+import { toPng } from "html-to-image";
 import {
   ReactFlow,
   Background,
@@ -19,6 +20,8 @@ import {
   Position,
   BackgroundVariant,
   useReactFlow,
+  getNodesBounds,
+  getViewportForBounds,
   type NodeMouseHandler,
 } from "@xyflow/react";
 
@@ -29,6 +32,7 @@ import {
   processAST,
   type GraphEdge,
   type GraphNode,
+  type NodeData,
 } from "../utils/processAST";
 import { sortAST } from "../utils/sortAST";
 import { resolveCollisions } from "../utils/resolveCollisions";
@@ -37,7 +41,6 @@ import { CgClose } from "react-icons/cg";
 import { extractKeywords } from "../utils/searchNodeHelpers";
 
 const nodeTypes = { customNode: CustomNode };
-const dagreGraph = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
 
 const NODE_WIDTH = 172;
 const NODE_HEIGHT = 36;
@@ -48,19 +51,23 @@ const GraphView = ({
 }: {
   compiledSchema: CompiledSchema | null;
 }) => {
-  const { setCenter, getZoom, fitView } = useReactFlow();
-  const { selectedNode, setSelectedNode } = useContext(AppContext);
+  const { setCenter, getZoom, fitView, getNodes } = useReactFlow();
+  const { theme, selectedNode, setSelectedNode, searchString, registerNavigateMatch, registerExportGraph } =
+    useContext(AppContext);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [nodes, setNodes, onNodeChange] = useNodesState<GraphNode>([]);
   const [edges, setEdges, onEdgeChange] = useEdgesState<GraphEdge>([]);
   const [collisionResolved, setCollisionResolved] = useState(false);
+  const [isGraphReady, setIsGraphReady] = useState(false);
+  const [minHoldDone, setMinHoldDone] = useState(false);
+  const [showLoader, setShowLoader] = useState(true);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [matchedNodes, setMatchedNodes] = useState<GraphNode[]>([]);
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
-  const [searchString, setSearchString] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [showErrorPopup, setShowErrorPopup] = useState(true);
+  const [openNodeDetailsPopup, setOpenNodeDetailsPopup] = useState(false);
   const matchCount = matchedNodes.length;
 
   const navigateMatch = useCallback(
@@ -78,6 +85,10 @@ const GraphView = ({
         const x = foundNode.position.x + NODE_WIDTH / 2;
         const y = foundNode.position.y + NODE_HEIGHT / 2;
 
+        setSelectedNode({
+          id: foundNode.id,
+          data: foundNode.data,
+        });
         setCenter(x, y, { zoom: Math.max(getZoom(), 1), duration: 500 });
 
         setNodes((nds) =>
@@ -90,18 +101,23 @@ const GraphView = ({
         return newIndex;
       });
     },
-    [matchedNodes]
+    [matchedNodes, matchCount, setCenter, getZoom, setNodes]
   );
 
-  const handleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchString(e.target.value);
-  }, []);
+  useEffect(() => {
+    registerNavigateMatch(navigateMatch);
+  }, [navigateMatch, registerNavigateMatch]);
 
   const onNodeClick: NodeMouseHandler = useCallback((_event, node) => {
-    setSelectedNode({
-      id: node.id,
-      data: node.data,
-    });
+    if (selectedNode?.id === node.id) {
+      setOpenNodeDetailsPopup(true);
+    } else {
+      setSelectedNode({
+        id: node.id,
+        data: node.data,
+      });
+      setOpenNodeDetailsPopup(false);
+    }
     // Select connected edges programmatically to allow native selection handling
     setEdges((eds) =>
       eds.map((edge) => {
@@ -112,7 +128,67 @@ const GraphView = ({
         };
       })
     );
-  }, []);
+  }, [selectedNode, setSelectedNode, setEdges]);
+
+  const selectNodeById = useCallback(
+    (nodeId: string) => {
+      const targetNode = nodes.find((n) => n.id === nodeId);
+      if (!targetNode) return;
+
+      setSelectedNode({ id: targetNode.id, data: targetNode.data });
+      setOpenNodeDetailsPopup(true);
+
+      const x = targetNode.position.x + NODE_WIDTH / 2;
+      const y = targetNode.position.y + NODE_HEIGHT / 2;
+      setCenter(x, y, { zoom: Math.max(getZoom(), 1), duration: 500 });
+
+      setNodes((nds) =>
+        nds.map((n) => ({ ...n, selected: n.id === nodeId }))
+      );
+      setEdges((eds) =>
+        eds.map((edge) => ({
+          ...edge,
+          selected: edge.source === nodeId || edge.target === nodeId,
+        }))
+      );
+    },
+    [nodes, setSelectedNode, setCenter, getZoom, setNodes, setEdges]
+  );
+
+  const selectParent = useCallback(
+    (currentNodeId: string) => {
+      const parentEdge = edges.find((e) => e.target === currentNodeId);
+      if (parentEdge) selectNodeById(parentEdge.source);
+    },
+    [edges, selectNodeById]
+  );
+
+  const selectChild = useCallback(
+    (currentNodeId: string, childIndex = 0) => {
+      const childEdges = edges.filter((e) => e.source === currentNodeId);
+      if (childEdges[childIndex]) selectNodeById(childEdges[childIndex].target);
+    },
+    [edges, selectNodeById]
+  );
+
+  // relations of the currently selected node, used to decide
+  // which navigation buttons the details popup should render
+  const { hasParent, childEdges } = useMemo(() => {
+    const id = selectedNode?.id;
+    if (!id) return { hasParent: false, childEdges: [] as GraphEdge[] };
+
+    const parentEdge = edges.find(
+      (e) => e.target === id && !e.targetHandle?.includes("$ref")
+    );
+
+    return {
+      // the root's incoming edge points to a phantom "root" source, so
+      // only report a parent when its node actually exists in the graph
+      hasParent:
+        !!parentEdge && nodes.some((n) => n.id === parentEdge.source),
+      childEdges: edges.filter((e) => e.source === id),
+    };
+  }, [edges, nodes, selectedNode]);
 
   const generateNodesAndEdges = useCallback(
     (
@@ -128,7 +204,7 @@ const GraphView = ({
         schemaUri,
         nodes,
         edges,
-        parentId: "root",
+        parentId: null,
         childId: null,
         nodeTitle: "root",
       });
@@ -140,6 +216,12 @@ const GraphView = ({
 
   const getLayoutedElements = useCallback(
     (nodes: GraphNode[], edges: GraphEdge[], direction = "LR") => {
+      // Create a fresh Dagre graph instance for this layout calculation
+      // Prevents stale nodes from previous schemas corrupting the layout
+      const dagreGraph = new dagre.graphlib.Graph().setDefaultEdgeLabel(
+        () => ({})
+      );
+
       const isHorizontal = direction === "LR";
       dagreGraph.setGraph({ rankdir: direction });
 
@@ -196,7 +278,7 @@ const GraphView = ({
         const isHovered = edge.id === hoveredEdgeId;
         const isSelected = edge.selected;
         const isActive = isHovered || isSelected;
-        const strokeColor = isActive ? edge.data.color : "#666";
+        const strokeColor = isActive ? edge.data.color : "var(--color-edge)";
         const strokeWidth = isActive ? 2.5 : 1;
         return {
           ...edge,
@@ -253,7 +335,28 @@ const GraphView = ({
     });
     setNodes(resolved);
     setCollisionResolved(true);
-  }, [nodes, collisionResolved, allNodesMeasured, setNodes]);
+
+    setTimeout(() => {
+      fitView({ duration: isGraphReady ? 800 : 0, padding: 0.05 });
+      setIsGraphReady(true);
+    }, 300);
+  }, [nodes, collisionResolved, allNodesMeasured, setNodes, fitView]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setMinHoldDone(true), 1800);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const graphVisible = isGraphReady && minHoldDone;
+
+  useEffect(() => {
+    if (!graphVisible) {
+      setShowLoader(true);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoader(false), 450);
+    return () => clearTimeout(timer);
+  }, [graphVisible]);
 
   useEffect(() => {
     if (errorMessage) {
@@ -271,11 +374,22 @@ const GraphView = ({
     if (!containerRef.current) return;
 
     let timeoutId: ReturnType<typeof setTimeout>;
+    let initialized = false;
 
     const observer = new ResizeObserver(() => {
+      if (!initialized) {
+        initialized = true;
+        return;
+      }
       clearTimeout(timeoutId);
       timeoutId = setTimeout(() => {
-        fitView({ duration: 800, padding: 0.05 });
+        const currentZoom = getZoom();
+        fitView({
+          duration: 800,
+          minZoom: currentZoom,
+          maxZoom: currentZoom,
+          padding: 0.05,
+        });
       }, 100);
     });
 
@@ -291,7 +405,7 @@ const GraphView = ({
     const trimmed = searchString.trim();
 
     const timeout = setTimeout(() => {
-      if (!trimmed) {
+      if (!trimmed || trimmed.length < 3) {
         setMatchedNodes([]);
         setCurrentMatchIndex(0);
         setErrorMessage("");
@@ -306,16 +420,22 @@ const GraphView = ({
         searchWords.length === 0
           ? []
           : nodes.filter((node) => {
-              const labelWords = extractKeywords(node.data.nodeLabel);
-              return searchWords.every((word) => labelWords.includes(word));
+              const titleKeyWords = extractKeywords(node.data.nodeLabel);
+              return searchWords.every((word) => titleKeyWords.includes(word));
             });
 
       setMatchedNodes(foundNodes);
 
       if (foundNodes.length > 0) {
-        const firstNode = foundNodes[currentMatchIndex % foundNodes.length];
+        setCurrentMatchIndex(0);
+        const firstNode = foundNodes[0];
         const x = firstNode.position.x + NODE_WIDTH / 2;
         const y = firstNode.position.y + NODE_HEIGHT / 2;
+
+        setSelectedNode({
+          id: firstNode.id,
+          data: firstNode.data,
+        });
 
         setCenter(x, y, { zoom: Math.max(getZoom(), 1), duration: 500 });
         setNodes((nds) => {
@@ -330,6 +450,8 @@ const GraphView = ({
 
         setErrorMessage("");
       } else {
+        setSelectedNode(null);
+        fitView({ duration: 800, padding: 0.05 });
         setErrorMessage(`${trimmed} is not in schema`);
       }
     }, 300);
@@ -337,28 +459,60 @@ const GraphView = ({
     return () => clearTimeout(timeout);
   }, [searchString]);
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLDivElement>) => {
-      if (matchCount <= 1) return;
+  const onDownload = useCallback(() => {
+    const nodesBounds = getNodesBounds(getNodes());
+    const imageWidth = nodesBounds.width + 100;
+    const imageHeight = nodesBounds.height + 100;
 
-      if (e.key === "ArrowRight" || e.key === "Enter") {
-        e.preventDefault();
-        navigateMatch("next");
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        navigateMatch("prev");
-      }
-    },
-    [matchCount, navigateMatch]
-  );
+    const viewport = getViewportForBounds(
+      nodesBounds,
+      imageWidth,
+      imageHeight,
+      0.5,
+      2,
+      0.1
+    );
+
+    const viewportNode = document.querySelector(
+      ".react-flow__viewport"
+    ) as HTMLElement;
+
+    if (viewportNode) {
+      toPng(viewportNode, {
+        backgroundColor: getComputedStyle(document.documentElement).getPropertyValue("--visualize-bg-color").trim(),
+        width: imageWidth,
+        height: imageHeight,
+        style: {
+          width: `${imageWidth}px`,
+          height: `${imageHeight}px`,
+          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
+        },
+      }).then((dataUrl) => {
+        const a = document.createElement("a");
+        a.setAttribute("download", "schema-graph.png");
+        a.setAttribute("href", dataUrl);
+        a.click();
+      });
+    }
+  }, [getNodes, theme]);
+
+  useEffect(() => {
+    registerExportGraph(onDownload);
+  }, [onDownload, registerExportGraph]);
 
   return (
     <div
       ref={containerRef}
       tabIndex={0}
-      onKeyDown={handleKeyDown}
       className="relative w-full h-full"
     >
+      <div
+        className="w-full h-full"
+        style={{
+          opacity: graphVisible ? 1 : 0,
+          transition: graphVisible ? "opacity 0.4s ease-in" : "none",
+        }}
+      >
       <ReactFlow
         nodes={nodes}
         edges={animatedEdges}
@@ -373,100 +527,94 @@ const GraphView = ({
         onEdgeMouseLeave={() => setHoveredEdgeId(null)}
         onPaneClick={() => {
           setSelectedNode(null);
+          setOpenNodeDetailsPopup(false);
         }}
       >
         <Background
           id="main-grid"
           variant={BackgroundVariant.Lines}
-          lineWidth={0.05}
-          gap={100}
+          lineWidth={0.02}
+          gap={40}
           color="var(--reactflow-bg-main-pattern-color)"
         />
         <Background
           id="sub-grid"
-          variant={BackgroundVariant.Lines}
-          lineWidth={0.02}
-          gap={20}
+          variant={BackgroundVariant.Cross}
+          lineWidth={0.1}
+          gap={80}
           color="var(--reactflow-bg-sub-pattern-color)"
         />
         <Controls />
       </ReactFlow>
+      </div>
 
-      {selectedNode && (
+      {showLoader && (
+        <div
+          className="absolute inset-0 flex items-center justify-center pointer-events-none"
+          style={{
+            opacity: graphVisible ? 0 : 1,
+            transition: graphVisible ? "opacity 0.4s ease-in" : "none",
+          }}
+        >
+          <img
+            src="logo-mark.svg"
+            alt="Loading visualization"
+            className="w-full h-full"
+            draggable="false"
+          />
+        </div>
+      )}
+
+      {openNodeDetailsPopup && selectedNode && (
         <NodeDetailsPopup
           nodeId={selectedNode.id}
-          data={selectedNode.data}
+          data={selectedNode.data as { nodeData?: NodeData }}
+          hasParent={hasParent}
+          childEdges={childEdges}
+          onSelectParent={() => selectParent(selectedNode.id)}
+          onSelectChild={(childIndex) =>
+            selectChild(selectedNode.id, childIndex)
+          }
           onClose={() => {
-            setSelectedNode(null);
+            setOpenNodeDetailsPopup(false);
           }}
         />
       )}
       {/*Error Message */}
       {errorMessage && showErrorPopup && (
-        <div className="absolute bottom-[50px] left-[100px] flex gap-2 px-2 py-1 bg-red-500 text-white rounded-md shadow-lg">
-          <div className="text-sm font-medium tracking-wide font-roboto">
+        <div className="absolute bottom-[50px] left-[100px] flex items-center gap-2 px-3 py-2 bg-[var(--color-danger)] text-[var(--color-text-on-accent)] rounded-lg shadow-[var(--shadow-lg)]">
+          <div className="text-xs font-medium tracking-wide">
             {errorMessage}
           </div>
           <button
-            className="cursor-pointer"
+            className="cursor-pointer hover:opacity-70 rounded p-0.5 transition-opacity"
             onClick={() => setShowErrorPopup(false)}
           >
-            <CgClose size={18} />
+            <CgClose size={14} />
           </button>
         </div>
       )}
-      <div className="absolute bottom-[10px] left-[50px] flex items-center gap-2">
-        <div className="relative">
-          <input
-            type="text"
-            maxLength={30}
-            placeholder="search node"
-            className="outline-none text-[var(--text-color)] border-b-2 border-[var(--text-color)] text-center w-[150px] pr-5"
-            value={searchString}
-            onChange={handleChange}
-          />
-
-          {searchString && (
-            <button
-              onClick={() => {
-                setSearchString("");
-                setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));
-                fitView({ duration: 800, padding: 0.05 });
-              }}
-              className="absolute right-0 top-1/2 -translate-y-1/2 text-[var(--text-color)] cursor-pointer hover:opacity-70"
-              title="Clear search"
-            >
-              <CgClose size={12} />
-            </button>
-          )}
+      {matchCount > 1 && (
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 bg-[var(--node-bg-color)] px-2 py-1 rounded-lg border border-[var(--toolbar-border-color)] shadow-md">
+          <button
+            onClick={() => navigateMatch("prev")}
+            className="p-0.5 rounded border border-transparent text-[var(--text-color)] hover:border-[var(--accent-color)] hover:text-[var(--accent-color)] cursor-pointer transition-all duration-200"
+            title="Previous match"
+          >
+            <MdNavigateBefore size={14} />
+          </button>
+          <span className="text-[11px] text-[var(--text-secondary-color)] min-w-[32px] text-center font-medium">
+            {currentMatchIndex + 1}/{matchCount}
+          </span>
+          <button
+            onClick={() => navigateMatch("next")}
+            className="p-0.5 rounded border border-transparent text-[var(--text-color)] hover:border-[var(--accent-color)] hover:text-[var(--accent-color)] cursor-pointer transition-all duration-200"
+            title="Next match"
+          >
+            <MdNavigateNext size={14} />
+          </button>
         </div>
-        {matchCount > 1 && (
-          <div className="flex items-center gap-1 bg-[var(--node-bg-color)] px-2 py-1 rounded border border-[var(--text-color)] opacity-80">
-            <button
-              onClick={() => navigateMatch("prev")}
-              className="hover:bg-[var(--text-color)] hover:bg-opacity-20 rounded p-1 transition-colors"
-              title="Previous match"
-            >
-              <MdNavigateBefore
-                size={20}
-                className="text-[var(--text-color)]"
-              />
-            </button>
-
-            <span className="text-xs text-[var(--text-color)] min-w-[40px] text-center">
-              {currentMatchIndex + 1}/{matchCount}
-            </span>
-
-            <button
-              onClick={() => navigateMatch("next")}
-              className="hover:bg-[var(--text-color)] hover:bg-opacity-20 rounded p-1 transition-colors"
-              title="Next match"
-            >
-              <MdNavigateNext size={20} className="text-[var(--text-color)]" />
-            </button>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 };

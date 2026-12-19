@@ -2,6 +2,7 @@ import type { AST, Node as HJNode } from "@hyperjump/json-schema/experimental";
 import { toAbsoluteIri } from "@hyperjump/uri";
 import { Position, type Node as RFNode, type Edge as RFEdge } from "@xyflow/react";
 import { inferSchemaType } from "./inferSchemaType";
+import { graphPalette } from "./tokens";
 
 export type GraphNode = RFNode & {
     data: RFNodeData;
@@ -32,7 +33,7 @@ export type RFNodeData = {
 }
 
 type NodeStyle = {
-    color: string
+    color: string;
 }
 
 export type GraphEdge = RFEdge & {
@@ -46,7 +47,7 @@ type ProcessASTParams = {
     schemaUri: string,
     nodes: UnpositionedGraphNode[],
     edges: GraphEdge[],
-    parentId: string,
+    parentId: string | null,
     nodeTitle: string,
     renderedNodes?: Map<string, UnpositionedGraphNode>,
     childId: string | null,
@@ -80,26 +81,15 @@ type GenerateSourceHandles = (key: string | undefined, value: unknown, nodeId: s
 type UpdateNode = (node: UnpositionedGraphNode, update: UpdateNodeOptionalParameters) => void;
 
 
-const neonColors = {
-    string: "#FF6EFF", // neon magenta
-    number: "#00FF95", // neon mint
-    integer: "#00FF95", // neon mint
-    boolean: "#FFEA00", // neon yellow
-    array: "#FF8F00", // neon amber
-    object: "#00E5FF", // neon cyan
-    null: "#A259FF", // neon purple
-    booleanSchemaTrue: "#12FF4B", // neon green
-    booleanSchemaFalse: "#FF3B3B", // neon red 
-    reference: "#FFE1BD", // soft neon cream
-    others: "#CCCCCC", // soft gray
-};
+const nodeColors = () => graphPalette();
 
 export const processAST: ProcessAST = ({ ast, schemaUri, nodes, edges, parentId, childId, renderedNodes = new Map(), nodeTitle, nodeDepth = 0 }) => {
     if (renderedNodes.has(schemaUri)) {
+        if (parentId === null) return;
         const sourceHandle = getSourceHandle(parentId, childId);
         const targetHandle = `${sourceHandle}-target`;
         const targetNode = renderedNodes.get(schemaUri);
-        const backEdgeColor = targetNode.data.nodeStyle.color ?? "#CCCCCC";
+        const backEdgeColor = targetNode.data.nodeStyle.color ?? nodeColors().others;
 
         edges.push({
             id: `${parentId}--${sourceHandle}--${schemaUri}--${targetHandle}`,
@@ -157,13 +147,18 @@ export const processAST: ProcessAST = ({ ast, schemaUri, nodes, edges, parentId,
     }
 
     const getColor = (nodeData: NodeData) => {
-        const [, definedFor] = inferSchemaType(nodeData);
-        return (
-            neonColors[definedFor as keyof typeof neonColors] ?? neonColors.others
-        );
+        const colorKey = inferSchemaType(nodeData);
+        const colors = nodeColors();
+        return colors[colorKey as keyof typeof colors] ?? colors.others;
     };
 
     const color = getColor(nodeData);
+
+    if (parentId === null) {
+        updateNode(newNode, { nodeData, nodeStyle: { color } });
+        return;
+    }
+
     const sourceHandle = getSourceHandle(parentId, childId);
     const targetHandle = `${sourceHandle}-target`;
 
@@ -179,7 +174,7 @@ export const processAST: ProcessAST = ({ ast, schemaUri, nodes, edges, parentId,
 
     updateNode(
         newNode,
-        { nodeData, nodeStyle: { color: color }, addTargetHandle: { handleId: targetHandle, position: Position.Left } }
+        { nodeData, nodeStyle: { color }, addTargetHandle: { handleId: targetHandle, position: Position.Left } }
     );
 };
 
@@ -288,10 +283,13 @@ const keywordHandlerMap: KeywordHandlerMap = {
     },
     "https://json-schema.org/keyword/$defs": (ast, keywordValue, nodes, edges, parentId, nodeDepth, renderedNodes) => {
         const value = keywordValue as string[];
-        for (const [index, item] of value.entries()) {
-            processAST({ ast, schemaUri: item, nodes, edges, parentId, renderedNodes, childId: String(index), nodeTitle: `defs[${index}]`, nodeDepth });
+        const defKeys = [];
+        for (const item of value) {
+            const defKey = item.split("#/$defs/").pop() as string;
+            defKeys.push(defKey);
+            processAST({ ast, schemaUri: item, nodes, edges, parentId, renderedNodes, childId: defKey, nodeTitle: `$defs["${defKey}"]`, nodeDepth });
         }
-        return { key: "$defs", data: { value: getArrayFromNumber(value.length) } }
+        return { key: "$defs", data: { value: defKeys } }
     },
 
     // Applicator
@@ -350,7 +348,13 @@ const keywordHandlerMap: KeywordHandlerMap = {
         }
         return { key: "patternProperties", data: { value: getArrayFromNumber(value.length) } }
     },
-    // "https://json-schema.org/keyword/dependentSchemas": createBasicKeywordHandler("dependentSchemas"),
+    "https://json-schema.org/keyword/dependentSchemas": (ast, keywordValue, nodes, edges, parentId, nodeDepth, renderedNodes) => {
+        const value = keywordValue as [string, string][];
+        for (const [propertyName, schemaUri] of value) {
+            processAST({ ast, schemaUri, nodes, edges, parentId, renderedNodes, childId: propertyName, nodeTitle: `dependentSchemas["${propertyName}"]`, nodeDepth });
+        }
+        return { key: "dependentSchemas", data: { value: value.map(([propertyName]) => propertyName) } };
+    },
     "https://json-schema.org/keyword/contains": (ast, keywordValue, nodes, edges, parentId, nodeDepth, renderedNodes) => {
         const value = keywordValue as { contains: string; minContains: number; maxContains: number };
         processAST({ ast, schemaUri: value.contains, nodes, edges, parentId, childId: "contains", renderedNodes, nodeTitle: "contains", nodeDepth });
@@ -378,7 +382,19 @@ const keywordHandlerMap: KeywordHandlerMap = {
     },
 
     // Validation
-    "https://json-schema.org/keyword/type": createBasicKeywordHandler("type"),
+    "https://json-schema.org/keyword/type": (_ast, keywordValue) => {
+        if (Array.isArray(keywordValue)) {
+            const colors = nodeColors();
+            const typeColorMap = Object.fromEntries(
+                (keywordValue as string[]).map((t) => [
+                    t,
+                    colors[t as keyof typeof colors] ?? colors.others,
+                ])
+            );
+            return { key: "type", data: { value: typeColorMap }, leafNode: true };
+        }
+        return { key: "type", data: { value: keywordValue }, leafNode: true };
+    },
     "https://json-schema.org/keyword/enum": createBasicKeywordHandler("enum"),
     "https://json-schema.org/keyword/const": createBasicKeywordHandler("const"),
     "https://json-schema.org/keyword/maxLength": createBasicKeywordHandler("maxLength"),
