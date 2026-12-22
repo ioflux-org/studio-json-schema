@@ -13,7 +13,7 @@ import {
 } from "./AppContext";
 
 import defaultSchema from "../data/defaultJSONSchema.json";
-import YAML from "js-yaml";
+import * as YAML from "js-yaml";
 
 import { SESSION_SCHEMA_KEY, SESSION_FORMAT_KEY } from "../constants";
 
