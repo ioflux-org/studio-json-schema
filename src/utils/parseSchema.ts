@@ -1,4 +1,4 @@
-import YAML from "js-yaml";
+import * as YAML from "js-yaml";
 import type { Json } from "@hyperjump/json-pointer";
 import { parseTree, findNodeAtLocation } from "jsonc-parser";
 import { parseDocument } from "yaml";

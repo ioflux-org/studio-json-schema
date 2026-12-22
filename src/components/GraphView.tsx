@@ -23,6 +23,7 @@ import {
   getNodesBounds,
   getViewportForBounds,
   type NodeMouseHandler,
+  type OnNodeDrag,
 } from "@xyflow/react";
 
 import CustomNode from "./CustomReactFlowNode";
@@ -58,10 +59,10 @@ const GraphView = ({
 
   const [nodes, setNodes, onNodeChange] = useNodesState<GraphNode>([]);
   const [edges, setEdges, onEdgeChange] = useEdgesState<GraphEdge>([]);
-  const [collisionResolved, setCollisionResolved] = useState(false);
+  const collisionResolvedRef = useRef(false);
   const [isGraphReady, setIsGraphReady] = useState(false);
   const [minHoldDone, setMinHoldDone] = useState(false);
-  const [showLoader, setShowLoader] = useState(true);
+  const [loaderDismissed, setLoaderDismissed] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [matchedNodes, setMatchedNodes] = useState<GraphNode[]>([]);
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
@@ -129,6 +130,66 @@ const GraphView = ({
       })
     );
   }, [selectedNode, setSelectedNode, setEdges]);
+
+  // Keep the currently selected node and its connected edges highlighted when
+  // a node is dragged, preventing React Flow's drag handler from clearing or
+  // desyncing selection state from AppContext (which drives the editor highlight).
+  const onNodeDragStart: OnNodeDrag<GraphNode> = useCallback(() => {
+    if (!selectedNode) return;
+    setNodes((nds) => {
+      let changed = false;
+      const next = nds.map((n) => {
+        const shouldSelect = n.id === selectedNode.id;
+        if (!!n.selected !== shouldSelect) {
+          changed = true;
+          return { ...n, selected: shouldSelect };
+        }
+        return n;
+      });
+      return changed ? next : nds;
+    });
+    setEdges((eds) => {
+      let changed = false;
+      const next = eds.map((edge) => {
+        const isConnected =
+          edge.source === selectedNode.id || edge.target === selectedNode.id;
+        if (isConnected && !edge.selected) {
+          changed = true;
+          return { ...edge, selected: true };
+        }
+        return edge;
+      });
+      return changed ? next : eds;
+    });
+  }, [selectedNode, setNodes, setEdges]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedNode(null);
+    setOpenNodeDetailsPopup(false);
+    setHoveredEdgeId(null);
+    setNodes((nds) => {
+      let changed = false;
+      const next = nds.map((n) => {
+        if (n.selected) {
+          changed = true;
+          return { ...n, selected: false };
+        }
+        return n;
+      });
+      return changed ? next : nds;
+    });
+    setEdges((eds) => {
+      let changed = false;
+      const next = eds.map((edge) => {
+        if (edge.selected) {
+          changed = true;
+          return { ...edge, selected: false };
+        }
+        return edge;
+      });
+      return changed ? next : eds;
+    });
+  }, [setSelectedNode, setNodes, setEdges]);
 
   const selectNodeById = useCallback(
     (nodeId: string) => {
@@ -306,7 +367,7 @@ const GraphView = ({
       setEdges(layoutedEdges);
 
       // important: reset collision flag when schema changes
-      setCollisionResolved(false);
+      collisionResolvedRef.current = false;
     } catch (err) {
       console.error("Error generating visualization graph: ", err);
     }
@@ -326,7 +387,7 @@ const GraphView = ({
   }, []);
 
   useEffect(() => {
-    if (collisionResolved) return;
+    if (collisionResolvedRef.current) return;
     if (!allNodesMeasured(nodes)) return;
     const resolved = resolveCollisions(nodes, {
       maxIterations: 500,
@@ -334,13 +395,13 @@ const GraphView = ({
       margin: 20,
     });
     setNodes(resolved);
-    setCollisionResolved(true);
+    collisionResolvedRef.current = true;
 
     setTimeout(() => {
       fitView({ duration: isGraphReady ? 800 : 0, padding: 0.05 });
       setIsGraphReady(true);
     }, 300);
-  }, [nodes, collisionResolved, allNodesMeasured, setNodes, fitView]);
+  }, [nodes, allNodesMeasured, setNodes, fitView]);
 
   useEffect(() => {
     const timer = setTimeout(() => setMinHoldDone(true), 1800);
@@ -348,26 +409,20 @@ const GraphView = ({
   }, []);
 
   const graphVisible = isGraphReady && minHoldDone;
+  const showLoader = !graphVisible || !loaderDismissed;
 
   useEffect(() => {
-    if (!graphVisible) {
-      setShowLoader(true);
-      return;
-    }
-    const timer = setTimeout(() => setShowLoader(false), 450);
+    if (!graphVisible) return;
+    const timer = setTimeout(() => setLoaderDismissed(true), 450);
     return () => clearTimeout(timer);
   }, [graphVisible]);
 
   useEffect(() => {
-    if (errorMessage) {
-      setShowErrorPopup(true);
-      const timer = setTimeout(() => {
-        setShowErrorPopup(false);
-      }, 3000);
-      return () => clearTimeout(timer);
-    } else {
+    if (!errorMessage) return;
+    const timer = setTimeout(() => {
       setShowErrorPopup(false);
-    }
+    }, 3000);
+    return () => clearTimeout(timer);
   }, [errorMessage]);
 
   useEffect(() => {
@@ -409,7 +464,8 @@ const GraphView = ({
         setMatchedNodes([]);
         setCurrentMatchIndex(0);
         setErrorMessage("");
-        setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));
+        setShowErrorPopup(false);
+        clearSelection();
         fitView({ duration: 800, padding: 0.05 });
         return;
       }
@@ -449,10 +505,12 @@ const GraphView = ({
         });
 
         setErrorMessage("");
+        setShowErrorPopup(false);
       } else {
-        setSelectedNode(null);
+        clearSelection();
         fitView({ duration: 800, padding: 0.05 });
         setErrorMessage(`${trimmed} is not in schema`);
+        setShowErrorPopup(true);
       }
     }, 300);
 
@@ -517,6 +575,8 @@ const GraphView = ({
         nodes={nodes}
         edges={animatedEdges}
         onNodeClick={onNodeClick}
+        onNodeDragStart={onNodeDragStart}
+        selectNodesOnDrag={false}
         onNodesChange={onNodeChange}
         onEdgesChange={onEdgeChange}
         deleteKeyCode={null}
@@ -525,10 +585,7 @@ const GraphView = ({
         maxZoom={5}
         onEdgeMouseEnter={(_, edge) => setHoveredEdgeId(edge.id)}
         onEdgeMouseLeave={() => setHoveredEdgeId(null)}
-        onPaneClick={() => {
-          setSelectedNode(null);
-          setOpenNodeDetailsPopup(false);
-        }}
+        onPaneClick={clearSelection}
       >
         <Background
           id="main-grid"
