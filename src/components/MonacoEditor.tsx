@@ -138,7 +138,19 @@ const MonacoEditor = () => {
     monaco.editor.defineTheme("studio-light", {
       base: "vs",
       inherit: true,
-      rules: [],
+      rules: [
+        { token: "type.yaml", foreground: "A34A12", fontStyle: "bold" },
+        { token: "string.yaml", foreground: "47823D" },
+        { token: "number", foreground: "BF360C" },
+        { token: "number.float", foreground: "BF360C" },
+        { token: "number.octal", foreground: "BF360C" },
+        { token: "number.hex", foreground: "BF360C" },
+        { token: "number.infinity", foreground: "BF360C" },
+        { token: "number.nan", foreground: "BF360C" },
+        { token: "number.date", foreground: "BF360C" },
+        { token: "keyword.yaml", foreground: "1565C0", fontStyle: "bold" },
+        { token: "comment.yaml", foreground: "8B7C5E", fontStyle: "italic" },
+      ],
       colors: {
         "editor.background": cssToken("--sand-50"),
         "editor.foreground": cssToken("--ink-900"),
