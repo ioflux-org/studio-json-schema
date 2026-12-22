@@ -117,7 +117,6 @@ const MonacoEditor = () => {
     monaco.editor.defineTheme("studio-dark", {
       base: "vs-dark",
       inherit: true,
-      rules: [],
       colors: {
         "editor.background": cssToken("--umber-850"),
         "editor.foreground": cssToken("--parchment-100"),
