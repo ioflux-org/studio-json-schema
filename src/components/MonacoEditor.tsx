@@ -141,8 +141,8 @@ const MonacoEditor = () => {
       rules: [
         { token: "type.yaml", foreground: "A34A12", fontStyle: "bold" },
         { token: "string.yaml", foreground: "47823D" },
-        { token: "number.yaml", foreground: "2563EB" },
-        { token: "keyword.yaml", foreground: "7C3AED", fontStyle: "bold" },
+        { token: "number.yaml", foreground: "BF360C" },
+        { token: "keyword.yaml", foreground: "1565C0", fontStyle: "bold" },
         { token: "comment.yaml", foreground: "8B7C5E", fontStyle: "italic" },
       ],
       colors: {
