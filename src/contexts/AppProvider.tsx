@@ -13,7 +13,7 @@ import {
 } from "./AppContext";
 
 import defaultSchema from "../data/defaultJSONSchema.json";
-import YAML from "js-yaml";
+import { dump,load } from "js-yaml";
 
 import { SESSION_SCHEMA_KEY, SESSION_FORMAT_KEY } from "../constants";
 
@@ -47,7 +47,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const [schemaText, setSchemaText] = useState<string>(
     schemaFormat === "yaml"
-      ? YAML.dump(initialSchemaJSON)
+      ? dump(initialSchemaJSON)
       : JSON.stringify(initialSchemaJSON, null, 2)
   );
 
@@ -66,9 +66,9 @@ const changeSchemaFormat = useCallback(
         let convertedText: string;
         if (format === "yaml") {
           const parsed = JSON.parse(schemaText);
-          convertedText = YAML.dump(parsed);
+          convertedText = dump(parsed);
         } else {
-          const parsed = YAML.load(schemaText) as object;
+          const parsed = load(schemaText) as object;
           convertedText = JSON.stringify(parsed, null, 2);
         }
         setSchemaText(convertedText);

@@ -1,4 +1,4 @@
-import YAML from "js-yaml";
+import { load } from 'js-yaml'
 import type { Json } from "@hyperjump/json-pointer";
 import { parseTree, findNodeAtLocation } from "jsonc-parser";
 import { parseDocument } from "yaml";
@@ -16,7 +16,7 @@ type ParseSchema = (schema: string, format: string) => JSONSchema;
 
 export const parseSchema: ParseSchema = (schema: string, format: string) => {
     if (format === "yaml") {
-        return YAML.load(schema);
+        return load(schema);
     } else {
         return JSON.parse(schema);
     }
